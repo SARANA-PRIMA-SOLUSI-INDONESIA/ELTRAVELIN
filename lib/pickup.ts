@@ -84,18 +84,6 @@ export const DEFAULT_DROPOFF_CONFIG: PickupConfig = {
         { label: "Zona 3 (10-20 km)", maxKm: 20, feePerPax: 40000 },
       ],
     },
-    {
-      name: "Jakarta",
-      matchKeyword: "Jakarta, Soekarno Hatta",
-      poolLat: -6.229,
-      poolLng: 106.83,
-      notes: "Tentukan titik antar di peta. Alamat hanya dipakai sebagai patokan driver.",
-      zones: [
-        { label: "Zona 1 (0-5 km)", maxKm: 5, feePerPax: 20000 },
-        { label: "Zona 2 (5-10 km)", maxKm: 10, feePerPax: 35000 },
-        { label: "Zona 3 (10-20 km)", maxKm: 20, feePerPax: 50000 },
-      ],
-    },
   ],
 };
 

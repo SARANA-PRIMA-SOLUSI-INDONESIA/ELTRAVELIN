@@ -5,6 +5,7 @@ import { sendBookingSuccessMessage, sendAdminWhatsAppNotification, sendBookingPe
 import { sendAdminNotification, sendETicket } from "@/lib/mail";
 import { ensureSchedulesForDate, BOOKING_WINDOW_DAYS, dateKeysFromToday, wibStartOfDay, wibEndOfDay } from "@/lib/on-demand-schedules";
 import { getPickupConfig, getDropoffConfig } from "@/lib/pickup-server";
+import { logAudit } from "@/lib/audit";
 import {
   calcPickupFee,
   findPickupCity,
@@ -717,10 +718,15 @@ export async function updateBooking(id: string, data: {
   passengerNames: string[];
   status: string;
 }) {
+  const existing = await prisma.booking.findUnique({
+    where: { id },
+    include: { passengers: true },
+  });
+
   // First delete existing passengers
   await prisma.passenger.deleteMany({ where: { bookingId: id } });
 
-  return prisma.booking.update({
+  const updated = await prisma.booking.update({
     where: { id },
     data: {
       contactName: data.contactName,
@@ -732,6 +738,31 @@ export async function updateBooking(id: string, data: {
       }
     }
   });
+
+  await logAudit({
+    action: existing && existing.status !== data.status ? "STATUS_CHANGE" : "UPDATE",
+    entity: "BOOKING",
+    entityId: updated.bookingCode,
+    summary: `Memperbarui booking ${updated.bookingCode} (${updated.contactName}, status: ${updated.status})`,
+    before: existing
+      ? {
+          contactName: existing.contactName,
+          contactEmail: existing.contactEmail,
+          contactPhone: existing.contactPhone,
+          status: existing.status,
+          passengers: existing.passengers.map((p) => p.name),
+        }
+      : undefined,
+    after: {
+      contactName: updated.contactName,
+      contactEmail: updated.contactEmail,
+      contactPhone: updated.contactPhone,
+      status: updated.status,
+      passengers: data.passengerNames,
+    },
+  });
+
+  return updated;
 }
 
 export async function adminCreateBooking(data: {
@@ -847,7 +878,7 @@ export async function adminCreateBooking(data: {
   const totalPrice = basePrice - discountAmount + pickupFee + dropoffFee;
   const bookingCode = `ADM-${Math.floor(100000 + Math.random() * 900000)}-${data.seatNumbers[0]}`;
 
-  return prisma.$transaction(async (tx: any) => {
+  const createdBooking = await prisma.$transaction(async (tx: any) => {
     const booking = await tx.booking.create({
       data: {
         bookingCode,
@@ -953,6 +984,26 @@ export async function adminCreateBooking(data: {
 
     return booking;
   });
+
+  await logAudit({
+    action: "CREATE",
+    entity: "BOOKING",
+    entityId: createdBooking.bookingCode,
+    summary: `Membuat booking manual admin ${createdBooking.bookingCode} (${data.contactName}, ${data.seatNumbers.length} kursi, ${data.paymentMethod})`,
+    after: {
+      bookingCode: createdBooking.bookingCode,
+      scheduleId: createdBooking.scheduleId,
+      contactName: createdBooking.contactName,
+      contactPhone: createdBooking.contactPhone,
+      passengers: data.passengerNames,
+      seatNumbers: data.seatNumbers,
+      totalPrice: createdBooking.totalPrice,
+      paymentMethod: createdBooking.paymentMethod,
+      status: createdBooking.status,
+    },
+  });
+
+  return createdBooking;
 }
 
 export async function getCheckoutPromos() {
@@ -1018,7 +1069,7 @@ export async function rescheduleBooking(bookingId: string, newScheduleId: string
     ? { dropoffRequested: true, dropoffFee }
     : { dropoffRequested: false, dropoffFee: 0, dropoffCity: null, dropoffZone: null, dropoffAddress: null, dropoffNote: null, dropoffLat: null, dropoffLng: null, dropoffDistanceKm: null };
 
-  return prisma.$transaction(async (tx: any) => {
+  const rescheduled = await prisma.$transaction(async (tx: any) => {
     // Release old seats
     if (booking.schedule.operatingTripId) {
       await tx.seat.updateMany({
@@ -1076,6 +1127,23 @@ export async function rescheduleBooking(bookingId: string, newScheduleId: string
 
     return updatedBooking;
   });
+
+  await logAudit({
+    action: "UPDATE",
+    entity: "BOOKING",
+    entityId: booking.bookingCode,
+    summary: `Reschedule booking ${booking.bookingCode} ke jadwal ${newScheduleId}`,
+    before: {
+      scheduleId: booking.scheduleId,
+      totalPrice: booking.totalPrice,
+    },
+    after: {
+      scheduleId: rescheduled.scheduleId,
+      totalPrice: rescheduled.totalPrice,
+    },
+  });
+
+  return rescheduled;
 }
 
 export async function processRefund(bookingId: string, refundAmount: number, reason: string) {
@@ -1087,7 +1155,7 @@ export async function processRefund(bookingId: string, refundAmount: number, rea
   if (!booking) throw new Error("Booking tidak ditemukan");
   if (booking.status !== 'CONFIRMED') throw new Error("Hanya booking yang sudah bayar yang dapat di-refund");
 
-  return prisma.$transaction(async (tx: any) => {
+  const refundResult = await prisma.$transaction(async (tx: any) => {
     // Release seats
     if (booking.schedule.operatingTripId) {
       await tx.seat.updateMany({
@@ -1116,6 +1184,17 @@ export async function processRefund(bookingId: string, refundAmount: number, rea
 
     return { success: true, booking: updatedBooking, refundAmount, reason };
   });
+
+  await logAudit({
+    action: "STATUS_CHANGE",
+    entity: "BOOKING",
+    entityId: booking.bookingCode,
+    summary: `Refund & batalkan booking ${booking.bookingCode} (nominal Rp ${refundAmount.toLocaleString("id-ID")}, alasan: ${reason})`,
+    before: { status: booking.status, totalPrice: booking.totalPrice },
+    after: { status: "CANCELLED", refundAmount, reason },
+  });
+
+  return refundResult;
 }
 
 export async function changeBookingRoute(bookingId: string, newRouteId: string, newScheduleId: string) {
@@ -1160,7 +1239,7 @@ export async function changeBookingRoute(bookingId: string, newRouteId: string, 
     ? { dropoffRequested: true, dropoffFee }
     : { dropoffRequested: false, dropoffFee: 0, dropoffCity: null, dropoffZone: null, dropoffAddress: null, dropoffNote: null, dropoffLat: null, dropoffLng: null, dropoffDistanceKm: null };
 
-  return prisma.$transaction(async (tx: any) => {
+  const changed = await prisma.$transaction(async (tx: any) => {
     // Release old seats
     if (booking.schedule.operatingTripId) {
       await tx.seat.updateMany({
@@ -1225,6 +1304,24 @@ export async function changeBookingRoute(bookingId: string, newRouteId: string, 
 
     return updatedBooking;
   });
+
+  await logAudit({
+    action: "UPDATE",
+    entity: "BOOKING",
+    entityId: booking.bookingCode,
+    summary: `Pindah rute booking ${booking.bookingCode} ke ${newSchedule.route.origin} → ${newSchedule.route.destination}`,
+    before: {
+      scheduleId: booking.scheduleId,
+      totalPrice: booking.totalPrice,
+    },
+    after: {
+      scheduleId: changed.scheduleId,
+      routeId: newRouteId,
+      totalPrice: changed.totalPrice,
+    },
+  });
+
+  return changed;
 }
 
 // Get available schedules for reschedule (same route, future dates)
@@ -1315,7 +1412,7 @@ export async function editBooking(data: EditBookingData) {
     if (!data.refundAmount || data.refundAmount <= 0) throw new Error("Jumlah refund harus lebih dari 0");
     if (!data.refundReason?.trim()) throw new Error("Alasan refund wajib diisi");
 
-    return prisma.$transaction(async (tx: any) => {
+    const refundTxResult = await prisma.$transaction(async (tx: any) => {
       // Release seats
       if (booking.schedule.operatingTripId) {
         await tx.seat.updateMany({
@@ -1343,6 +1440,17 @@ export async function editBooking(data: EditBookingData) {
 
       return { success: true, booking: updatedBooking, type: 'REFUND' };
     });
+
+    await logAudit({
+      action: "STATUS_CHANGE",
+      entity: "BOOKING",
+      entityId: booking.bookingCode,
+      summary: `Refund & batalkan booking ${booking.bookingCode} (Rp ${data.refundAmount.toLocaleString("id-ID")}, alasan: ${data.refundReason})`,
+      before: { status: booking.status, totalPrice: booking.totalPrice },
+      after: { status: "CANCELLED", refundAmount: data.refundAmount, reason: data.refundReason },
+    });
+
+    return refundTxResult;
   }
 
   // CHANGE_ROUTE action
@@ -1383,7 +1491,7 @@ export async function editBooking(data: EditBookingData) {
       ? { dropoffRequested: true, dropoffFee }
       : { dropoffRequested: false, dropoffFee: 0, dropoffCity: null, dropoffZone: null, dropoffAddress: null, dropoffNote: null, dropoffLat: null, dropoffLng: null, dropoffDistanceKm: null };
 
-    return prisma.$transaction(async (tx: any) => {
+    const changeRouteTxResult = await prisma.$transaction(async (tx: any) => {
       // Release old seats
       if (booking.schedule.operatingTripId) {
         await tx.seat.updateMany({
@@ -1464,6 +1572,25 @@ export async function editBooking(data: EditBookingData) {
 
       return { success: true, booking: updatedBooking, type: 'CHANGE_ROUTE' };
     });
+
+    await logAudit({
+      action: "UPDATE",
+      entity: "BOOKING",
+      entityId: booking.bookingCode,
+      summary: `Pindah rute booking ${booking.bookingCode} ke ${newSchedule.route.origin} → ${newSchedule.route.destination}`,
+      before: {
+        scheduleId: booking.scheduleId,
+        contactName: booking.contactName,
+        totalPrice: booking.totalPrice,
+      },
+      after: {
+        scheduleId: changeRouteTxResult.booking.scheduleId,
+        contactName: changeRouteTxResult.booking.contactName,
+        totalPrice: changeRouteTxResult.booking.totalPrice,
+      },
+    });
+
+    return changeRouteTxResult;
   }
 
   // RESCHEDULE action (same route, different schedule)
@@ -1497,7 +1624,7 @@ export async function editBooking(data: EditBookingData) {
       ? { dropoffRequested: true, dropoffFee }
       : { dropoffRequested: false, dropoffFee: 0, dropoffCity: null, dropoffZone: null, dropoffAddress: null, dropoffNote: null, dropoffLat: null, dropoffLng: null, dropoffDistanceKm: null };
 
-    return prisma.$transaction(async (tx: any) => {
+    const rescheduleTxResult = await prisma.$transaction(async (tx: any) => {
       // Release old seats
       if (booking.schedule.operatingTripId) {
         await tx.seat.updateMany({
@@ -1569,10 +1696,27 @@ export async function editBooking(data: EditBookingData) {
 
       return { success: true, booking: updatedBooking, type: 'RESCHEDULE' };
     });
+
+    await logAudit({
+      action: "UPDATE",
+      entity: "BOOKING",
+      entityId: booking.bookingCode,
+      summary: `Reschedule booking ${booking.bookingCode} ke jadwal ${data.newScheduleId}`,
+      before: {
+        scheduleId: booking.scheduleId,
+        totalPrice: booking.totalPrice,
+      },
+      after: {
+        scheduleId: rescheduleTxResult.booking.scheduleId,
+        totalPrice: rescheduleTxResult.booking.totalPrice,
+      },
+    });
+
+    return rescheduleTxResult;
   }
 
   // EDIT_DATA action - just update contact and passenger info
-  return prisma.$transaction(async (tx: any) => {
+  const editDataTxResult = await prisma.$transaction(async (tx: any) => {
     const updateData: any = {};
 
     // Update contact info
@@ -1674,6 +1818,29 @@ export async function editBooking(data: EditBookingData) {
 
     return { success: true, booking: updatedBooking, type: 'EDIT_DATA' };
   });
+
+  await logAudit({
+    action: "UPDATE",
+    entity: "BOOKING",
+    entityId: booking.bookingCode,
+    summary: `Mengedit data booking ${booking.bookingCode} (${editDataTxResult.booking.contactName})`,
+    before: {
+      contactName: booking.contactName,
+      contactPhone: booking.contactPhone,
+      passengers: booking.passengers.map((p) => p.name),
+      seats: booking.seats.map((s) => s.seatNumber),
+      totalPrice: booking.totalPrice,
+    },
+    after: {
+      contactName: editDataTxResult.booking.contactName,
+      contactPhone: editDataTxResult.booking.contactPhone,
+      passengers: editDataTxResult.booking.passengers.map((p: { name: string }) => p.name),
+      seats: editDataTxResult.booking.seats.map((s: { seatNumber: string }) => s.seatNumber),
+      totalPrice: editDataTxResult.booking.totalPrice,
+    },
+  });
+
+  return editDataTxResult;
 }
 
 // Get available seats for a schedule
@@ -1760,7 +1927,7 @@ export async function adminDeleteBooking(bookingId: string) {
 
   if (!booking) throw new Error("Booking tidak ditemukan");
 
-  return prisma.$transaction(async (tx) => {
+  const deleteTxResult = await prisma.$transaction(async (tx) => {
     // Free seats first (Seat.bookingId has no onDelete Cascade)
     await tx.seat.updateMany({
       where: { bookingId: booking.id },
@@ -1774,5 +1941,23 @@ export async function adminDeleteBooking(bookingId: string) {
 
     return { success: true, bookingCode: booking.bookingCode };
   });
+
+  await logAudit({
+    action: "DELETE",
+    entity: "BOOKING",
+    entityId: booking.bookingCode,
+    summary: `Menghapus booking ${booking.bookingCode} (${booking.contactName})`,
+    before: {
+      bookingCode: booking.bookingCode,
+      scheduleId: booking.scheduleId,
+      contactName: booking.contactName,
+      contactPhone: booking.contactPhone,
+      totalPrice: booking.totalPrice,
+      status: booking.status,
+      seats: booking.seats.map((s) => s.seatNumber),
+    },
+  });
+
+  return deleteTxResult;
 }
 

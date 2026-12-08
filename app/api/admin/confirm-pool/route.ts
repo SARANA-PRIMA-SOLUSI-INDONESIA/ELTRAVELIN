@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { sendETicket, sendAdminNotification } from "@/lib/mail";
 import { sendBookingSuccessMessage, sendAdminWhatsAppNotification } from "@/lib/whatsapp";
+import { logAudit } from "@/lib/audit";
 
 export async function POST(request: Request) {
   try {
@@ -65,6 +66,16 @@ export async function POST(request: Request) {
     ]);
     notifications.forEach((result) => {
       if (result.status === "rejected") console.error("[ConfirmPool] Notification error:", result.reason);
+    });
+
+    await logAudit({
+      action: "STATUS_CHANGE",
+      entity: "BOOKING",
+      entityId: updatedBooking.bookingCode,
+      summary: `Konfirmasi pembayaran POOL untuk booking ${updatedBooking.bookingCode} (${updatedBooking.contactName})`,
+      before: { status: booking.status, settlementTime: booking.settlementTime },
+      after: { status: updatedBooking.status, settlementTime: updatedBooking.settlementTime },
+      requestHeaders: request.headers,
     });
 
     return NextResponse.json({

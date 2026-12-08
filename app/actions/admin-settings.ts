@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import { put } from "@vercel/blob";
 import { getSession } from "@/lib/auth";
+import { logAudit } from "@/lib/audit";
 import { getPickupConfig, getDropoffConfig } from "@/lib/pickup-server";
 import {
   PICKUP_CONFIG_KEY,
@@ -63,12 +64,22 @@ export async function updateGimmickMarkupSettings(data: {
   percent: number;
   enabled: boolean;
 }) {
+  const previous = await getGimmickMarkupSettings();
   const percent = Math.max(0, Math.min(100, Math.round(data.percent)));
 
   await Promise.all([
     setSetting(GIMMICK_PERCENT_KEY, String(percent)),
     setSetting(GIMMICK_ENABLED_KEY, data.enabled ? "true" : "false"),
   ]);
+
+  await logAudit({
+    action: "UPDATE",
+    entity: "APP_SETTING",
+    entityId: GIMMICK_PERCENT_KEY,
+    summary: `Memperbarui markup harga coret (${data.enabled ? "Aktif" : "Nonaktif"}, ${percent}%)`,
+    before: previous,
+    after: { percent, enabled: data.enabled },
+  });
 
   revalidatePath("/admin/settings");
   revalidatePath("/search");
@@ -90,12 +101,23 @@ export async function getPickupSettings(): Promise<PickupConfig> {
 export async function updatePickupSettings(data: PickupConfig) {
   await requireSuperAdmin();
 
+  const previous = await getPickupConfig();
   const normalized = mergePickupConfig(data);
   if (normalized.cities.length === 0) {
     throw new Error("Minimal satu kota dengan satu zona harus diisi.");
   }
 
   await setSetting(PICKUP_CONFIG_KEY, JSON.stringify(normalized));
+
+  const cityNames = normalized.cities.map((c) => c.name).join(", ");
+  await logAudit({
+    action: "UPDATE",
+    entity: "APP_SETTING",
+    entityId: PICKUP_CONFIG_KEY,
+    summary: `Memperbarui konfigurasi Layanan Jemput (${normalized.cities.length} kota: ${cityNames})`,
+    before: previous,
+    after: normalized,
+  });
 
   revalidatePath("/admin/settings");
   revalidatePath("/checkout");
@@ -109,12 +131,23 @@ export async function getDropoffSettings(): Promise<PickupConfig> {
 export async function updateDropoffSettings(data: PickupConfig) {
   await requireSuperAdmin();
 
+  const previous = await getDropoffConfig();
   const normalized = mergePickupConfig(data);
   if (normalized.cities.length === 0) {
     throw new Error("Minimal satu kota dengan satu zona harus diisi.");
   }
 
   await setSetting(DROPOFF_CONFIG_KEY, JSON.stringify(normalized));
+
+  const cityNames = normalized.cities.map((c) => c.name).join(", ");
+  await logAudit({
+    action: "UPDATE",
+    entity: "APP_SETTING",
+    entityId: DROPOFF_CONFIG_KEY,
+    summary: `Memperbarui konfigurasi Layanan Antar (${normalized.cities.length} kota: ${cityNames})`,
+    before: previous,
+    after: normalized,
+  });
 
   revalidatePath("/admin/settings");
   revalidatePath("/checkout");
@@ -152,6 +185,14 @@ export async function updatePartnershipLogo(formData: FormData) {
     const existing = await getPartnershipLogos();
     const urls = [...existing, ...uploaded];
     await setSetting(PARTNERSHIP_LOGO_KEY, JSON.stringify(urls));
+    await logAudit({
+      action: "UPDATE",
+      entity: "APP_SETTING",
+      entityId: PARTNERSHIP_LOGO_KEY,
+      summary: `Menambahkan ${uploaded.length} logo partnership (total ${urls.length})`,
+      before: { urls: existing },
+      after: { urls },
+    });
     revalidatePath("/admin/partnership-logo");
     revalidatePath("/invoice", "layout");
     return { success: true, urls };
@@ -162,8 +203,17 @@ export async function updatePartnershipLogo(formData: FormData) {
 }
 
 export async function removePartnershipLogo(url: string) {
-  const urls = (await getPartnershipLogos()).filter((item) => item !== url);
+  const existing = await getPartnershipLogos();
+  const urls = existing.filter((item) => item !== url);
   await setSetting(PARTNERSHIP_LOGO_KEY, JSON.stringify(urls));
+  await logAudit({
+    action: "DELETE",
+    entity: "APP_SETTING",
+    entityId: PARTNERSHIP_LOGO_KEY,
+    summary: `Menghapus logo partnership (sisa ${urls.length})`,
+    before: { urls: existing },
+    after: { urls },
+  });
   revalidatePath("/admin/partnership-logo");
   revalidatePath("/invoice", "layout");
   return { success: true };

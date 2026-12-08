@@ -3,6 +3,7 @@
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import { put } from "@vercel/blob";
+import { logAudit } from "@/lib/audit";
 
 export async function updateBanner(formData: FormData) {
   try {
@@ -47,7 +48,8 @@ export async function updateBanner(formData: FormData) {
     // Update or Create in DB
     try {
       if (id && id !== "undefined" && id !== "") {
-        await prisma.banner.update({
+        const existing = await prisma.banner.findUnique({ where: { id } });
+        const updated = await prisma.banner.update({
           where: { id },
           data: {
             imageUrl,
@@ -55,13 +57,28 @@ export async function updateBanner(formData: FormData) {
             title: "Promo Banner",
           },
         });
+        await logAudit({
+          action: "UPDATE",
+          entity: "BANNER",
+          entityId: updated.id,
+          summary: `Memperbarui banner promo (${isActive ? "Aktif" : "Nonaktif"})`,
+          before: existing ? { isActive: existing.isActive, imageUrl: existing.imageUrl } : undefined,
+          after: { isActive: updated.isActive, imageUrl: updated.imageUrl },
+        });
       } else {
-        await prisma.banner.create({
+        const created = await prisma.banner.create({
           data: {
             title: "Promo Banner",
             imageUrl,
             isActive,
           },
+        });
+        await logAudit({
+          action: "CREATE",
+          entity: "BANNER",
+          entityId: created.id,
+          summary: `Membuat banner promo baru (${isActive ? "Aktif" : "Nonaktif"})`,
+          after: { id: created.id, isActive: created.isActive, imageUrl: created.imageUrl },
         });
       }
     } catch (dbError: any) {

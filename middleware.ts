@@ -17,6 +17,7 @@ const ROLE_ACCESS: Record<string, string[]> = {
     '/admin/settings',
     '/admin/partnership-logo',
     '/admin/users',
+    '/admin/audit-logs',
     '/admin/test-wa',
     '/admin/test-mail',
     '/admin/confirm-pool',

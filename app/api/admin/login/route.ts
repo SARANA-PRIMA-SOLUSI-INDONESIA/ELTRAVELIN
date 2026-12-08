@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import bcrypt from "bcryptjs";
 import { encrypt } from "@/lib/auth";
+import { logAudit } from "@/lib/audit";
 
 export async function POST(request: Request) {
   try {
@@ -32,6 +33,16 @@ export async function POST(request: Request) {
       secure: process.env.NODE_ENV === "production",
       sameSite: "lax",
       path: "/",
+    });
+
+    await logAudit({
+      action: "LOGIN",
+      entity: "ADMIN",
+      entityId: admin.id,
+      summary: `Login admin ${admin.email} (${admin.role})`,
+      after: { email: admin.email, name: admin.name, role: admin.role },
+      actor: { id: admin.id, email: admin.email, name: admin.name, role: admin.role },
+      requestHeaders: request.headers,
     });
 
     return response;

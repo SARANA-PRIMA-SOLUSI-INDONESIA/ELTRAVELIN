@@ -2,6 +2,7 @@
 
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
+import { logAudit } from "@/lib/audit";
 import {
   CONFLICT_RULE_LABELS,
   checkDriverFeasibility,
@@ -75,6 +76,19 @@ export async function createDriver(data: { name: string; phone?: string; license
       restDayOfWeek: data.restDayOfWeek ?? pickRestDay(driverCount),
     },
   });
+  await logAudit({
+    action: "CREATE",
+    entity: "DRIVER",
+    entityId: driver.id,
+    summary: `Menambahkan driver "${driver.name}"`,
+    after: {
+      id: driver.id,
+      name: driver.name,
+      phone: driver.phone,
+      licenseNo: driver.licenseNo,
+      restDayOfWeek: driver.restDayOfWeek,
+    },
+  });
   revalidatePath("/admin/drivers");
   revalidatePath("/admin/driver-schedules");
   return driver;
@@ -83,6 +97,7 @@ export async function createDriver(data: { name: string; phone?: string; license
 export async function updateDriver(id: string, data: { name: string; phone?: string; licenseNo?: string; isActive: boolean; restDayOfWeek?: number | null }) {
   const name = data.name.trim();
   if (!name) throw new Error("Nama driver wajib diisi");
+  const existing = await prisma.driver.findUnique({ where: { id } });
   const driver = await prisma.driver.update({
     where: { id },
     data: {
@@ -93,13 +108,50 @@ export async function updateDriver(id: string, data: { name: string; phone?: str
       restDayOfWeek: data.restDayOfWeek ?? null,
     },
   });
+  await logAudit({
+    action: "UPDATE",
+    entity: "DRIVER",
+    entityId: driver.id,
+    summary: `Memperbarui data driver "${driver.name}"`,
+    before: existing
+      ? {
+          name: existing.name,
+          phone: existing.phone,
+          licenseNo: existing.licenseNo,
+          isActive: existing.isActive,
+          restDayOfWeek: existing.restDayOfWeek,
+        }
+      : undefined,
+    after: {
+      name: driver.name,
+      phone: driver.phone,
+      licenseNo: driver.licenseNo,
+      isActive: driver.isActive,
+      restDayOfWeek: driver.restDayOfWeek,
+    },
+  });
   revalidatePath("/admin/drivers");
   revalidatePath("/admin/driver-schedules");
   return driver;
 }
 
 export async function deleteDriver(id: string) {
+  const existing = await prisma.driver.findUnique({ where: { id } });
   await prisma.driver.delete({ where: { id } });
+  await logAudit({
+    action: "DELETE",
+    entity: "DRIVER",
+    entityId: id,
+    summary: `Menghapus driver "${existing?.name || id}"`,
+    before: existing
+      ? {
+          id: existing.id,
+          name: existing.name,
+          phone: existing.phone,
+          licenseNo: existing.licenseNo,
+        }
+      : undefined,
+  });
   revalidatePath("/admin/drivers");
   revalidatePath("/admin/driver-schedules");
 }
@@ -164,6 +216,22 @@ export async function assignDriverForRouteDeparture(scheduleId: string, driverId
   await prisma.operatingTrip.updateMany({
     where: { id: { in: schedules.map((schedule) => schedule.operatingTripId as string) } },
     data: { driverId },
+  });
+  await logAudit({
+    action: "UPDATE",
+    entity: "DRIVER_SCHEDULE",
+    entityId: scheduleId,
+    summary: driverId
+      ? `Menugaskan driver (${driverId}) ke ${selectedSchedule.route.origin} → ${selectedSchedule.route.destination}${override ? " (override)" : ""}`
+      : `Melepas penugasan driver pada ${selectedSchedule.route.origin} → ${selectedSchedule.route.destination}`,
+    after: {
+      scheduleId,
+      route: `${selectedSchedule.route.origin} → ${selectedSchedule.route.destination}`,
+      departureTime: selectedSchedule.departureTime,
+      driverId,
+      override,
+      affectedTrips: schedules.length,
+    },
   });
   revalidatePath("/admin/driver-schedules");
   revalidatePath("/admin/schedules");
@@ -325,6 +393,14 @@ export async function autoAssignDrivers(from: string, to: string) {
 
   revalidatePath("/admin/driver-schedules");
   revalidatePath("/admin/schedules");
+
+  await logAudit({
+    action: "UPDATE",
+    entity: "DRIVER_SCHEDULE",
+    entityId: `${from}..${to}`,
+    summary: `Auto-assign driver periode ${from} s/d ${to}: ${assigned} trip ditugaskan, ${skipped.length} dilewati`,
+    after: { from, to, assigned, repositioned, skippedCount: skipped.length },
+  });
 
   const topReasons = [...skipReasons.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
 

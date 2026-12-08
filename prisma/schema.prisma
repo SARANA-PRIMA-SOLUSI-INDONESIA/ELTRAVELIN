@@ -422,3 +422,26 @@ model TourBooking {
   @@index([status])
   @@index([paymentMethod])
 }
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  actorEmail String?
+  actorName  String?
+  actorRole  String?
+  action     String
+  entity     String
+  entityId   String?
+  summary    String   @db.VarChar(500)
+  beforeJson String?  @db.LongText
+  afterJson  String?  @db.LongText
+  ipAddress  String?
+  userAgent  String?  @db.VarChar(500)
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([entity, entityId])
+  @@index([actorId])
+  @@index([action])
+}
+

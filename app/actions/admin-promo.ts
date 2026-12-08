@@ -2,6 +2,7 @@
 
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
+import { logAudit } from "@/lib/audit";
 
 export async function createPromo(data: {
   code: string;
@@ -26,31 +27,64 @@ export async function createPromo(data: {
       showOnCheckout: data.showOnCheckout || false,
     } as any
   });
+  await logAudit({
+    action: "CREATE",
+    entity: "PROMO",
+    entityId: promo.code,
+    summary: `Membuat kode promo ${promo.code} (${promo.discountType === "PERCENT" ? `${promo.discountValue}%` : `Rp ${promo.discountValue.toLocaleString("id-ID")}`})`,
+    after: {
+      id: promo.id,
+      code: promo.code,
+      discountType: promo.discountType,
+      discountValue: promo.discountValue,
+      minOrder: promo.minOrder,
+      maxDiscount: promo.maxDiscount,
+      usageLimit: promo.usageLimit,
+      showOnCheckout: promo.showOnCheckout,
+    },
+  });
   revalidatePath("/admin/promos");
   return promo;
 }
 
 export async function updatePromoStatus(id: string, isActive: boolean) {
+  const existing = await prisma.promoCode.findUnique({ where: { id } });
   await prisma.promoCode.update({
     where: { id },
     data: { isActive }
+  });
+  await logAudit({
+    action: "STATUS_CHANGE",
+    entity: "PROMO",
+    entityId: existing?.code || id,
+    summary: `${isActive ? "Mengaktifkan" : "Menonaktifkan"} kode promo ${existing?.code || id}`,
+    before: existing ? { isActive: existing.isActive } : undefined,
+    after: { isActive },
   });
   revalidatePath("/admin/promos");
 }
 
 export async function updatePromoShowStatus(id: string, showOnCheckout: boolean) {
+  const existing = await prisma.promoCode.findUnique({ where: { id } });
   await prisma.promoCode.update({
     where: { id },
     data: { showOnCheckout }
+  });
+  await logAudit({
+    action: "STATUS_CHANGE",
+    entity: "PROMO",
+    entityId: existing?.code || id,
+    summary: `${showOnCheckout ? "Menampilkan" : "Menyembunyikan"} promo ${existing?.code || id} di checkout`,
+    before: existing ? { showOnCheckout: existing.showOnCheckout } : undefined,
+    after: { showOnCheckout },
   });
   revalidatePath("/admin/promos");
 }
 
 export async function deletePromo(id: string) {
-  await prisma.$transaction(async (tx) => {
+  const deletedPromo = await prisma.$transaction(async (tx) => {
     const promo = await tx.promoCode.findUnique({
       where: { id },
-      select: { id: true },
     });
 
     if (!promo) throw new Error("Kode promo tidak ditemukan");
@@ -63,6 +97,20 @@ export async function deletePromo(id: string) {
     });
 
     await tx.promoCode.delete({ where: { id } });
+    return promo;
+  });
+  await logAudit({
+    action: "DELETE",
+    entity: "PROMO",
+    entityId: deletedPromo.code,
+    summary: `Menghapus kode promo ${deletedPromo.code}`,
+    before: {
+      id: deletedPromo.id,
+      code: deletedPromo.code,
+      discountType: deletedPromo.discountType,
+      discountValue: deletedPromo.discountValue,
+      usedCount: deletedPromo.usedCount,
+    },
   });
   revalidatePath("/admin/promos");
 }
@@ -92,7 +140,7 @@ export async function updatePromo(id: string, data: {
     if (existing) throw new Error("Kode promo sudah digunakan oleh promo lain.");
   }
 
-  await prisma.promoCode.update({
+  const updated = await prisma.promoCode.update({
     where: { id },
     data: {
       code: newCode,
@@ -105,6 +153,34 @@ export async function updatePromo(id: string, data: {
       usageLimit: data.usageLimit ? Math.round(data.usageLimit) : null,
       showOnCheckout: data.showOnCheckout ?? false,
     }
+  });
+  await logAudit({
+    action: "UPDATE",
+    entity: "PROMO",
+    entityId: updated.code,
+    summary: `Memperbarui kode promo ${updated.code}`,
+    before: {
+      code: promo.code,
+      discountType: promo.discountType,
+      discountValue: promo.discountValue,
+      minOrder: promo.minOrder,
+      maxDiscount: promo.maxDiscount,
+      startDate: promo.startDate,
+      endDate: promo.endDate,
+      usageLimit: promo.usageLimit,
+      showOnCheckout: promo.showOnCheckout,
+    },
+    after: {
+      code: updated.code,
+      discountType: updated.discountType,
+      discountValue: updated.discountValue,
+      minOrder: updated.minOrder,
+      maxDiscount: updated.maxDiscount,
+      startDate: updated.startDate,
+      endDate: updated.endDate,
+      usageLimit: updated.usageLimit,
+      showOnCheckout: updated.showOnCheckout,
+    },
   });
   revalidatePath("/admin/promos");
 }

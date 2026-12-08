@@ -3,6 +3,7 @@
 import { prisma } from "@/lib/prisma";
 import { ensureSchedulesForDate, DRIVER_PLANNING_DAYS, dateKeysFromToday, wibTodayStart } from "@/lib/on-demand-schedules";
 import { revalidatePath } from "next/cache";
+import { logAudit } from "@/lib/audit";
 
 export async function createRoute(origin: string, destination: string) {
   const originClean = origin.trim();
@@ -22,6 +23,13 @@ export async function createRoute(origin: string, destination: string) {
 
   const route = await prisma.route.create({
     data: { origin: originClean, destination: destClean }
+  });
+  await logAudit({
+    action: "CREATE",
+    entity: "ROUTE",
+    entityId: route.id,
+    summary: `Menambahkan rute ${route.origin} → ${route.destination}`,
+    after: { id: route.id, origin: route.origin, destination: route.destination },
   });
   revalidatePath("/admin/master");
   revalidatePath("/");
@@ -59,6 +67,15 @@ export async function deleteRoute(id: string) {
     await tx.route.update({ where: { id }, data: { isDeleted: true } });
   });
 
+  await logAudit({
+    action: "DELETE",
+    entity: "ROUTE",
+    entityId: route.id,
+    summary: `Menghapus rute ${route.origin} → ${route.destination}`,
+    before: { id: route.id, origin: route.origin, destination: route.destination, isDeleted: false },
+    after: { isDeleted: true },
+  });
+
   revalidatePath("/admin/master");
   revalidatePath("/admin/schedules");
   revalidatePath("/");
@@ -66,9 +83,18 @@ export async function deleteRoute(id: string) {
 }
 
 export async function updateRoute(id: string, origin: string, destination: string) {
+  const existing = await prisma.route.findUnique({ where: { id } });
   await prisma.route.update({
     where: { id },
     data: { origin, destination }
+  });
+  await logAudit({
+    action: "UPDATE",
+    entity: "ROUTE",
+    entityId: id,
+    summary: `Memperbarui rute menjadi ${origin} → ${destination}`,
+    before: existing ? { origin: existing.origin, destination: existing.destination } : undefined,
+    after: { origin, destination },
   });
   revalidatePath("/admin/master");
   revalidatePath("/");
@@ -105,6 +131,22 @@ export async function createTemplate(data: {
       isActive: true
     }
   });
+  await logAudit({
+    action: "CREATE",
+    entity: "SCHEDULE_TEMPLATE",
+    entityId: template.id,
+    summary: `Menambahkan template jadwal ${template.departureTime}–${template.arrivalTime} (kapasitas ${template.capacity})`,
+    after: {
+      id: template.id,
+      routeId: template.routeId,
+      departureTime: template.departureTime,
+      arrivalTime: template.arrivalTime,
+      price: template.price,
+      capacity: template.capacity,
+      vehicleId: template.vehicleId,
+      dayOfWeek: template.dayOfWeek,
+    },
+  });
   revalidatePath("/admin/master");
   revalidatePath("/");
   revalidatePath("/routes");
@@ -112,6 +154,7 @@ export async function createTemplate(data: {
 }
 
 export async function updateTemplateStatus(id: string, isActive: boolean) {
+  const existing = await prisma.scheduleTemplate.findUnique({ where: { id } });
   const today = wibTodayStart();
 
   await prisma.$transaction(async (tx) => {
@@ -137,6 +180,14 @@ export async function updateTemplateStatus(id: string, isActive: boolean) {
       });
     }
   });
+  await logAudit({
+    action: "STATUS_CHANGE",
+    entity: "SCHEDULE_TEMPLATE",
+    entityId: id,
+    summary: `${isActive ? "Mengaktifkan" : "Menonaktifkan"} template jadwal ${existing?.departureTime || id}`,
+    before: existing ? { isActive: existing.isActive } : undefined,
+    after: { isActive },
+  });
   revalidatePath("/admin/master");
   revalidatePath("/admin/schedules");
   revalidatePath("/");
@@ -153,6 +204,7 @@ export async function getVehicles() {
 }
 
 export async function deleteTemplate(id: string) {
+  const existing = await prisma.scheduleTemplate.findUnique({ where: { id } });
   await prisma.$transaction(async (tx) => {
     await tx.schedule.updateMany({
       where: { templateId: id },
@@ -161,6 +213,22 @@ export async function deleteTemplate(id: string) {
       data: { isDeleted: true, templateId: null }
     });
     await tx.scheduleTemplate.delete({ where: { id } });
+  });
+  await logAudit({
+    action: "DELETE",
+    entity: "SCHEDULE_TEMPLATE",
+    entityId: id,
+    summary: `Menghapus template jadwal ${existing ? `${existing.departureTime}–${existing.arrivalTime}` : id}`,
+    before: existing
+      ? {
+          id: existing.id,
+          routeId: existing.routeId,
+          departureTime: existing.departureTime,
+          arrivalTime: existing.arrivalTime,
+          price: existing.price,
+          capacity: existing.capacity,
+        }
+      : undefined,
   });
   revalidatePath("/admin/master");
   revalidatePath("/admin/schedules");
@@ -177,6 +245,12 @@ export async function triggerSyncSchedules(days: number = DRIVER_PLANNING_DAYS) 
   for (const key of dateKeysFromToday(0, days)) {
     created += await ensureSchedulesForDate(prisma, key);
   }
+  await logAudit({
+    action: "CREATE",
+    entity: "SCHEDULE",
+    summary: `Sinkronisasi jadwal ${days} hari ke depan (${created} jadwal baru dibuat)`,
+    after: { days, created },
+  });
   revalidatePath("/admin/schedules");
   revalidatePath("/admin/master");
   revalidatePath("/");
@@ -187,9 +261,18 @@ export async function triggerSyncSchedules(days: number = DRIVER_PLANNING_DAYS) 
 // --- Schedule Specific Actions ---
 
 export async function updateScheduleStatus(id: string, isActive: boolean) {
+  const existing = await prisma.schedule.findUnique({ where: { id } });
   await prisma.schedule.update({
     where: { id },
     data: { isActive }
+  });
+  await logAudit({
+    action: "STATUS_CHANGE",
+    entity: "SCHEDULE",
+    entityId: id,
+    summary: `${isActive ? "Mengaktifkan" : "Menonaktifkan"} jadwal ${id}`,
+    before: existing ? { isActive: existing.isActive } : undefined,
+    after: { isActive },
   });
   revalidatePath("/admin/schedules");
   revalidatePath("/");
@@ -198,8 +281,24 @@ export async function updateScheduleStatus(id: string, isActive: boolean) {
 
 export async function deleteSchedule(id: string) {
   try {
+    const existing = await prisma.schedule.findUnique({ where: { id } });
     await prisma.schedule.delete({
       where: { id }
+    });
+    await logAudit({
+      action: "DELETE",
+      entity: "SCHEDULE",
+      entityId: id,
+      summary: `Menghapus jadwal ${id}`,
+      before: existing
+        ? {
+            id: existing.id,
+            routeId: existing.routeId,
+            departureTime: existing.departureTime,
+            price: existing.price,
+            vehicleType: existing.vehicleType,
+          }
+        : undefined,
     });
     revalidatePath("/admin/schedules");
     revalidatePath("/");
@@ -260,6 +359,23 @@ export async function createRouteStop(
     return newStop;
   });
 
+  await logAudit({
+    action: "CREATE",
+    entity: "ROUTE_STOP",
+    entityId: result.id,
+    summary: `Menambahkan titik singgah "${result.name}" (urutan ${result.sequence}, Rp ${(result.price || 0).toLocaleString("id-ID")})`,
+    after: {
+      id: result.id,
+      routeId: result.routeId,
+      name: result.name,
+      sequence: result.sequence,
+      stopTime: result.stopTime,
+      price: result.price,
+      canBoarding: result.canBoarding,
+      canAlighting: result.canAlighting,
+    },
+  });
+
   try {
     revalidatePath("/admin/master");
     revalidatePath("/");
@@ -281,15 +397,30 @@ export async function deleteRouteStop(id: string) {
         data: { isActive: false, isDeleted: true, sequence: null }
       });
 
-      return { success: true as const };
+      return { success: true as const, stop };
     });
 
     if (!result.success) return result;
 
+    await logAudit({
+      action: "DELETE",
+      entity: "ROUTE_STOP",
+      entityId: id,
+      summary: `Menghapus titik singgah "${result.stop.name}"`,
+      before: {
+        id: result.stop.id,
+        routeId: result.stop.routeId,
+        name: result.stop.name,
+        sequence: result.stop.sequence,
+        price: result.stop.price,
+      },
+      after: { isActive: false, isDeleted: true },
+    });
+
     revalidatePath("/admin/master");
     revalidatePath("/");
     revalidatePath("/routes");
-    return result;
+    return { success: true as const };
   } catch {
     return {
       success: false as const,
@@ -317,6 +448,14 @@ export async function reorderRouteStops(routeId: string, orderedIds: string[]) {
     }
   });
 
+  await logAudit({
+    action: "UPDATE",
+    entity: "ROUTE_STOP",
+    entityId: routeId,
+    summary: `Mengubah urutan ${orderedIds.length} titik singgah pada rute ${routeId}`,
+    after: { routeId, orderedIds },
+  });
+
   try {
     revalidatePath("/admin/master");
     revalidatePath("/");
@@ -325,10 +464,22 @@ export async function reorderRouteStops(routeId: string, orderedIds: string[]) {
 }
 
 export async function updateRouteStopStatus(id: string, isActive: boolean) {
+  const existing = await prisma.routeStop.findUnique({ where: { id } });
   const result = await prisma.routeStop.updateMany({
     where: { id, isDeleted: false },
     data: { isActive }
   });
+
+  if (result.count > 0) {
+    await logAudit({
+      action: "STATUS_CHANGE",
+      entity: "ROUTE_STOP",
+      entityId: id,
+      summary: `${isActive ? "Mengaktifkan" : "Menonaktifkan"} titik singgah "${existing?.name || id}"`,
+      before: existing ? { isActive: existing.isActive } : undefined,
+      after: { isActive },
+    });
+  }
 
   try {
     revalidatePath("/admin/master");
@@ -346,10 +497,24 @@ export async function updateRouteStopFlags(id: string, flags: { canBoarding?: bo
 
   if (Object.keys(data).length === 0) return false;
 
+  const existing = await prisma.routeStop.findUnique({ where: { id } });
   const result = await prisma.routeStop.updateMany({
     where: { id, isDeleted: false },
     data
   });
+
+  if (result.count > 0) {
+    await logAudit({
+      action: "UPDATE",
+      entity: "ROUTE_STOP",
+      entityId: id,
+      summary: `Mengubah opsi naik/turun titik singgah "${existing?.name || id}"`,
+      before: existing
+        ? { canBoarding: existing.canBoarding, canAlighting: existing.canAlighting }
+        : undefined,
+      after: data,
+    });
+  }
 
   try {
     revalidatePath("/admin/master");
@@ -409,6 +574,28 @@ export async function updateTemplate(id: string, data: {
       dayOfWeek: data.dayOfWeek ?? null,
     }
   });
+  await logAudit({
+    action: "UPDATE",
+    entity: "SCHEDULE_TEMPLATE",
+    entityId: id,
+    summary: `Memperbarui template jadwal ${data.departureTime}–${data.arrivalTime} (kapasitas ${data.capacity})`,
+    before: {
+      departureTime: existing.departureTime,
+      arrivalTime: existing.arrivalTime,
+      price: existing.price,
+      capacity: existing.capacity,
+      vehicleId: existing.vehicleId,
+      dayOfWeek: existing.dayOfWeek,
+    },
+    after: {
+      departureTime: data.departureTime,
+      arrivalTime: data.arrivalTime,
+      price,
+      capacity: data.capacity,
+      vehicleId: data.vehicleId || null,
+      dayOfWeek: data.dayOfWeek ?? null,
+    },
+  });
   revalidatePath("/admin/master");
   revalidatePath("/");
   revalidatePath("/routes");
@@ -443,6 +630,11 @@ export async function getTemplateWithStops(templateId: string) {
 }
 
 export async function updateTemplateStopTimes(templateId: string, stopTimesJson: string) {
+  const existing = await prisma.scheduleTemplate.findUnique({
+    where: { id: templateId },
+    select: { stopTimesJson: true, departureTime: true },
+  });
+
   // 1. Update the template
   const template = await prisma.scheduleTemplate.update({
     where: { id: templateId },
@@ -458,6 +650,15 @@ export async function updateTemplateStopTimes(templateId: string, stopTimesJson:
       departureTime: { gte: today }
     },
     data: { stopTimesJson }
+  });
+
+  await logAudit({
+    action: "UPDATE",
+    entity: "SCHEDULE_TEMPLATE",
+    entityId: templateId,
+    summary: `Memperbarui estimasi jam singgah template ${existing?.departureTime || templateId}`,
+    before: existing ? { stopTimesJson: existing.stopTimesJson } : undefined,
+    after: { stopTimesJson },
   });
 
   revalidatePath("/admin/master");

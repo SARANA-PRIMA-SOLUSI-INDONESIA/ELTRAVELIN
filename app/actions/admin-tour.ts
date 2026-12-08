@@ -3,6 +3,7 @@
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import { getSession } from "@/lib/auth";
+import { logAudit } from "@/lib/audit";
 import { put } from "@vercel/blob";
 import {
   calcTourDiscount,
@@ -141,6 +142,22 @@ export async function createTourService(data: TourServiceInput) {
 
   const service = await prisma.tourService.create({ data: { ...normalized, slug } });
 
+  await logAudit({
+    action: "CREATE",
+    entity: "TOUR_SERVICE",
+    entityId: service.id,
+    summary: `Menambahkan layanan tour/sewa "${service.name}" (${service.type})`,
+    after: {
+      id: service.id,
+      name: service.name,
+      slug: service.slug,
+      type: service.type,
+      basePrice: service.basePrice,
+      priceUnit: service.priceUnit,
+      isActive: service.isActive,
+    },
+  });
+
   revalidatePath("/admin/tour");
   revalidatePath("/tour");
   revalidatePath("/");
@@ -156,6 +173,29 @@ export async function updateTourService(id: string, data: TourServiceInput) {
 
   await prisma.tourService.update({ where: { id }, data: normalized });
 
+  await logAudit({
+    action: "UPDATE",
+    entity: "TOUR_SERVICE",
+    entityId: service.id,
+    summary: `Memperbarui layanan tour/sewa "${normalized.name}"`,
+    before: {
+      name: service.name,
+      type: service.type,
+      basePrice: service.basePrice,
+      priceUnit: service.priceUnit,
+      isActive: service.isActive,
+      isFeatured: service.isFeatured,
+    },
+    after: {
+      name: normalized.name,
+      type: normalized.type,
+      basePrice: normalized.basePrice,
+      priceUnit: normalized.priceUnit,
+      isActive: normalized.isActive,
+      isFeatured: normalized.isFeatured,
+    },
+  });
+
   revalidatePath("/admin/tour");
   revalidatePath("/tour");
   revalidatePath(`/tour/${service.slug}`);
@@ -165,7 +205,16 @@ export async function updateTourService(id: string, data: TourServiceInput) {
 
 export async function toggleTourServiceActive(id: string, isActive: boolean) {
   await requireTourAdmin();
+  const existing = await prisma.tourService.findUnique({ where: { id }, select: { name: true, isActive: true } });
   await prisma.tourService.update({ where: { id }, data: { isActive } });
+  await logAudit({
+    action: "STATUS_CHANGE",
+    entity: "TOUR_SERVICE",
+    entityId: id,
+    summary: `${isActive ? "Mengaktifkan" : "Menonaktifkan"} layanan tour "${existing?.name || id}"`,
+    before: existing ? { isActive: existing.isActive } : undefined,
+    after: { isActive },
+  });
   revalidatePath("/admin/tour");
   revalidatePath("/tour");
   revalidatePath("/");
@@ -174,7 +223,16 @@ export async function toggleTourServiceActive(id: string, isActive: boolean) {
 
 export async function toggleTourServiceFeatured(id: string, isFeatured: boolean) {
   await requireTourAdmin();
+  const existing = await prisma.tourService.findUnique({ where: { id }, select: { name: true, isFeatured: true } });
   await prisma.tourService.update({ where: { id }, data: { isFeatured } });
+  await logAudit({
+    action: "STATUS_CHANGE",
+    entity: "TOUR_SERVICE",
+    entityId: id,
+    summary: `${isFeatured ? "Menandai unggulan" : "Melepas unggulan"} layanan tour "${existing?.name || id}"`,
+    before: existing ? { isFeatured: existing.isFeatured } : undefined,
+    after: { isFeatured },
+  });
   revalidatePath("/admin/tour");
   revalidatePath("/");
   return { success: true };
@@ -188,7 +246,17 @@ export async function deleteTourService(id: string) {
     throw new Error("Layanan sudah memiliki booking. Nonaktifkan saja agar riwayat tetap tersimpan.");
   }
 
+  const existing = await prisma.tourService.findUnique({ where: { id } });
   await prisma.tourService.delete({ where: { id } });
+  await logAudit({
+    action: "DELETE",
+    entity: "TOUR_SERVICE",
+    entityId: id,
+    summary: `Menghapus layanan tour/sewa "${existing?.name || id}"`,
+    before: existing
+      ? { id: existing.id, name: existing.name, type: existing.type, basePrice: existing.basePrice }
+      : undefined,
+  });
   revalidatePath("/admin/tour");
   revalidatePath("/tour");
   revalidatePath("/");
@@ -327,6 +395,24 @@ export async function createTourQuote(data: TourQuoteInput) {
     });
   }
 
+  await logAudit({
+    action: "CREATE",
+    entity: "TOUR_QUOTE",
+    entityId: quote.quoteNumber,
+    summary: `Membuat penawaran ${quote.quoteNumber} untuk inquiry ${inquiry.inquiryCode} (Rp ${quote.totalPrice.toLocaleString("id-ID")}, ${quote.status})`,
+    after: {
+      quoteNumber: quote.quoteNumber,
+      inquiryCode: inquiry.inquiryCode,
+      pricePerUnit: quote.pricePerUnit,
+      unitCount: quote.unitCount,
+      subtotal: quote.subtotal,
+      discountType: quote.discountType,
+      discountValue: quote.discountValue,
+      totalPrice: quote.totalPrice,
+      status: quote.status,
+    },
+  });
+
   revalidatePath("/admin/tour/inquiries");
   revalidatePath(`/admin/tour/inquiries/${inquiry.id}`);
   return { id: quote.id, quoteNumber: quote.quoteNumber };
@@ -368,7 +454,7 @@ export async function updateTourQuote(
   }
   const discountAmount = calcTourDiscount(subtotal, discountType, discountValue);
 
-  await prisma.tourQuote.update({
+  const updatedQuote = await prisma.tourQuote.update({
     where: { id: quoteId },
     data: {
       pricePerUnit,
@@ -380,6 +466,27 @@ export async function updateTourQuote(
       totalPrice: subtotal - discountAmount,
       validUntil: parseOptionalDate(data.validUntil),
       notes: data.notes?.trim() || null,
+    },
+  });
+
+  await logAudit({
+    action: "UPDATE",
+    entity: "TOUR_QUOTE",
+    entityId: quote.quoteNumber,
+    summary: `Memperbarui penawaran ${quote.quoteNumber} (Rp ${updatedQuote.totalPrice.toLocaleString("id-ID")})`,
+    before: {
+      pricePerUnit: quote.pricePerUnit,
+      unitCount: quote.unitCount,
+      discountType: quote.discountType,
+      discountValue: quote.discountValue,
+      totalPrice: quote.totalPrice,
+    },
+    after: {
+      pricePerUnit: updatedQuote.pricePerUnit,
+      unitCount: updatedQuote.unitCount,
+      discountType: updatedQuote.discountType,
+      discountValue: updatedQuote.discountValue,
+      totalPrice: updatedQuote.totalPrice,
     },
   });
 
@@ -402,6 +509,15 @@ export async function sendTourQuote(quoteId: string) {
     prisma.tourQuote.update({ where: { id: quote.id }, data: { status: "SENT" } }),
     prisma.tourInquiry.update({ where: { id: quote.inquiryId }, data: { status: "QUOTED" } }),
   ]);
+
+  await logAudit({
+    action: "STATUS_CHANGE",
+    entity: "TOUR_QUOTE",
+    entityId: quote.quoteNumber,
+    summary: `Mengirim penawaran ${quote.quoteNumber} ke customer ${quote.inquiry.customerName}`,
+    before: { status: quote.status },
+    after: { status: "SENT" },
+  });
 
   const notifications = await Promise.allSettled([
     sendTourQuoteMessage(quote.inquiry, quote),
@@ -428,6 +544,19 @@ export async function deleteTourQuote(quoteId: string) {
 
   await prisma.tourQuote.delete({ where: { id: quoteId } });
 
+  await logAudit({
+    action: "DELETE",
+    entity: "TOUR_QUOTE",
+    entityId: quote.quoteNumber,
+    summary: `Menghapus penawaran ${quote.quoteNumber}`,
+    before: {
+      quoteNumber: quote.quoteNumber,
+      inquiryId: quote.inquiryId,
+      totalPrice: quote.totalPrice,
+      status: quote.status,
+    },
+  });
+
   revalidatePath("/admin/tour/inquiries");
   revalidatePath(`/admin/tour/inquiries/${quote.inquiryId}`);
   return { success: true };
@@ -453,6 +582,15 @@ export async function rejectTourInquiry(inquiryId: string, reason?: string) {
       data: { status: "REJECTED" },
     }),
   ]);
+
+  await logAudit({
+    action: "STATUS_CHANGE",
+    entity: "TOUR_INQUIRY",
+    entityId: inquiry.inquiryCode,
+    summary: `Menolak inquiry tour ${inquiry.inquiryCode} (${inquiry.customerName})${reason ? ` — ${reason}` : ""}`,
+    before: { status: inquiry.status },
+    after: { status: "REJECTED", reason: reason?.trim() || null },
+  });
 
   revalidatePath("/admin/tour/inquiries");
   revalidatePath(`/admin/tour/inquiries/${inquiryId}`);
@@ -542,6 +680,22 @@ export async function convertQuoteToBooking(
   ]);
   notifications.forEach((result) => {
     if (result.status === "rejected") console.error("[TOUR] Notifikasi booking gagal:", result.reason);
+  });
+
+  await logAudit({
+    action: "CREATE",
+    entity: "TOUR_BOOKING",
+    entityId: booking.bookingCode,
+    summary: `Konversi penawaran ${quote.quoteNumber} menjadi booking tour ${booking.bookingCode} (${booking.customerName}, ${booking.status})`,
+    after: {
+      bookingCode: booking.bookingCode,
+      quoteNumber: quote.quoteNumber,
+      inquiryCode: inquiry.inquiryCode,
+      serviceName: booking.serviceName,
+      totalPrice: booking.totalPrice,
+      status: booking.status,
+      paymentMethod: booking.paymentMethod,
+    },
   });
 
   revalidatePath("/admin/tour/inquiries");
@@ -672,6 +826,22 @@ export async function adminCreateTourBooking(data: AdminTourBookingInput) {
     if (result.status === "rejected") console.error("[TOUR] Notifikasi booking gagal:", result.reason);
   });
 
+  await logAudit({
+    action: "CREATE",
+    entity: "TOUR_BOOKING",
+    entityId: booking.bookingCode,
+    summary: `Membuat booking tour manual ${booking.bookingCode} (${booking.serviceName}, ${booking.customerName}, ${booking.status})`,
+    after: {
+      bookingCode: booking.bookingCode,
+      serviceName: booking.serviceName,
+      customerName: booking.customerName,
+      totalPrice: booking.totalPrice,
+      discountAmount: booking.discountAmount,
+      status: booking.status,
+      paymentMethod: booking.paymentMethod,
+    },
+  });
+
   revalidatePath("/admin/tour/bookings");
   return { bookingCode: booking.bookingCode };
 }
@@ -692,6 +862,15 @@ export async function verifyTourPayment(bookingId: string, note?: string) {
       verifiedAt: new Date(),
       settlementTime: new Date(),
     },
+  });
+
+  await logAudit({
+    action: "STATUS_CHANGE",
+    entity: "TOUR_BOOKING",
+    entityId: booking.bookingCode,
+    summary: `Verifikasi pembayaran booking tour ${booking.bookingCode} (${booking.customerName})`,
+    before: { status: booking.status, paymentNote: booking.paymentNote },
+    after: { status: updated.status, paymentNote: updated.paymentNote, verifiedBy: updated.verifiedBy },
   });
 
   const notifications = await Promise.allSettled([
@@ -720,6 +899,15 @@ export async function updateTourBookingStatus(
 
   await prisma.tourBooking.update({ where: { id: bookingId }, data: { status } });
 
+  await logAudit({
+    action: "STATUS_CHANGE",
+    entity: "TOUR_BOOKING",
+    entityId: booking.bookingCode,
+    summary: `Mengubah status booking tour ${booking.bookingCode} dari ${booking.status} ke ${status}`,
+    before: { status: booking.status },
+    after: { status },
+  });
+
   revalidatePath("/admin/tour/bookings");
   revalidatePath(`/admin/tour/bookings/${bookingId}`);
   return { success: true };
@@ -727,9 +915,21 @@ export async function updateTourBookingStatus(
 
 export async function updateTourBookingPaymentProof(bookingId: string, proofUrl: string) {
   await requireTourAdmin();
+  const existing = await prisma.tourBooking.findUnique({
+    where: { id: bookingId },
+    select: { bookingCode: true, paymentProofUrl: true },
+  });
   await prisma.tourBooking.update({
     where: { id: bookingId },
     data: { paymentProofUrl: proofUrl },
+  });
+  await logAudit({
+    action: "UPDATE",
+    entity: "TOUR_BOOKING",
+    entityId: existing?.bookingCode || bookingId,
+    summary: `Memperbarui bukti pembayaran booking tour ${existing?.bookingCode || bookingId}`,
+    before: existing ? { paymentProofUrl: existing.paymentProofUrl } : undefined,
+    after: { paymentProofUrl: proofUrl },
   });
   revalidatePath(`/admin/tour/bookings/${bookingId}`);
   return { success: true };
@@ -742,6 +942,20 @@ export async function deleteTourBooking(bookingId: string) {
   if (!booking) throw new Error("Booking tidak ditemukan.");
 
   await prisma.tourBooking.delete({ where: { id: bookingId } });
+
+  await logAudit({
+    action: "DELETE",
+    entity: "TOUR_BOOKING",
+    entityId: booking.bookingCode,
+    summary: `Menghapus booking tour ${booking.bookingCode} (${booking.customerName})`,
+    before: {
+      bookingCode: booking.bookingCode,
+      serviceName: booking.serviceName,
+      customerName: booking.customerName,
+      totalPrice: booking.totalPrice,
+      status: booking.status,
+    },
+  });
 
   revalidatePath("/admin/tour/bookings");
   return { success: true };

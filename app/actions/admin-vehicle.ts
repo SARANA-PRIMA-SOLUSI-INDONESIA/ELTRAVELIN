@@ -2,6 +2,7 @@
 
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
+import { logAudit } from "@/lib/audit";
 
 export async function getAllVehicles() {
   return prisma.vehicle.findMany({
@@ -36,15 +37,40 @@ export async function createVehicle(data: {
     },
   });
 
+  await logAudit({
+    action: "CREATE",
+    entity: "VEHICLE",
+    entityId: vehicle.id,
+    summary: `Menambahkan armada ${vehicle.name} (${vehicle.plateNumber}, ${vehicle.capacity} kursi)`,
+    after: {
+      id: vehicle.id,
+      name: vehicle.name,
+      plateNumber: vehicle.plateNumber,
+      driverName: vehicle.driverName,
+      capacity: vehicle.capacity,
+      isActive: vehicle.isActive,
+    },
+  });
+
   revalidatePath("/admin/vehicles");
   revalidatePath("/admin/master"); // In case templates dropdown needs it
   return vehicle;
 }
 
 export async function updateVehicleStatus(id: string, isActive: boolean) {
+  const existing = await prisma.vehicle.findUnique({ where: { id } });
   const vehicle = await prisma.vehicle.update({
     where: { id },
     data: { isActive },
+  });
+
+  await logAudit({
+    action: "STATUS_CHANGE",
+    entity: "VEHICLE",
+    entityId: vehicle.id,
+    summary: `${isActive ? "Mengaktifkan" : "Menonaktifkan"} armada ${vehicle.name} (${vehicle.plateNumber})`,
+    before: existing ? { isActive: existing.isActive } : undefined,
+    after: { isActive: vehicle.isActive },
   });
 
   revalidatePath("/admin/vehicles");
@@ -56,6 +82,19 @@ export async function deleteVehicle(id: string) {
   try {
     const vehicle = await prisma.vehicle.delete({
       where: { id },
+    });
+
+    await logAudit({
+      action: "DELETE",
+      entity: "VEHICLE",
+      entityId: vehicle.id,
+      summary: `Menghapus armada ${vehicle.name} (${vehicle.plateNumber})`,
+      before: {
+        id: vehicle.id,
+        name: vehicle.name,
+        plateNumber: vehicle.plateNumber,
+        capacity: vehicle.capacity,
+      },
     });
 
     revalidatePath("/admin/vehicles");
@@ -101,6 +140,8 @@ export async function updateVehicle(
     throw new Error("Plat nomor sudah terdaftar pada armada lain!");
   }
 
+  const beforeVehicle = await prisma.vehicle.findUnique({ where: { id } });
+
   const vehicle = await prisma.vehicle.update({
     where: { id },
     data: {
@@ -108,6 +149,27 @@ export async function updateVehicle(
       plateNumber: plateNormalized,
       driverName: data.driverName?.trim() || null,
       capacity: Math.round(data.capacity),
+    },
+  });
+
+  await logAudit({
+    action: "UPDATE",
+    entity: "VEHICLE",
+    entityId: vehicle.id,
+    summary: `Memperbarui armada ${vehicle.name} (${vehicle.plateNumber})`,
+    before: beforeVehicle
+      ? {
+          name: beforeVehicle.name,
+          plateNumber: beforeVehicle.plateNumber,
+          driverName: beforeVehicle.driverName,
+          capacity: beforeVehicle.capacity,
+        }
+      : undefined,
+    after: {
+      name: vehicle.name,
+      plateNumber: vehicle.plateNumber,
+      driverName: vehicle.driverName,
+      capacity: vehicle.capacity,
     },
   });
 

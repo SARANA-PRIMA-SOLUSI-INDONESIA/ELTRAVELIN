@@ -3,6 +3,7 @@
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import { getSession } from "@/lib/auth";
+import { logAudit } from "@/lib/audit";
 import { put } from "@vercel/blob";
 import {
   DEFAULT_HOMEPAGE,
@@ -59,10 +60,30 @@ export async function updateHomepageSection(
   const value = JSON.stringify(data);
   if (value.length > 200_000) throw new Error("Konten terlalu besar untuk disimpan.");
 
+  const settingKey = `${HOMEPAGE_KEY_PREFIX}${section}`;
+  const previousRow = await prisma.appSetting.findUnique({ where: { key: settingKey } });
+  let previousData: unknown = null;
+  if (previousRow?.value) {
+    try {
+      previousData = JSON.parse(previousRow.value);
+    } catch {
+      previousData = previousRow.value;
+    }
+  }
+
   await prisma.appSetting.upsert({
-    where: { key: `${HOMEPAGE_KEY_PREFIX}${section}` },
-    create: { key: `${HOMEPAGE_KEY_PREFIX}${section}`, value },
+    where: { key: settingKey },
+    create: { key: settingKey, value },
     update: { value },
+  });
+
+  await logAudit({
+    action: "UPDATE",
+    entity: "HOMEPAGE",
+    entityId: section,
+    summary: `Memperbarui konten homepage section "${section}"`,
+    before: previousData ?? undefined,
+    after: data,
   });
 
   revalidatePath("/");
@@ -74,7 +95,18 @@ export async function resetHomepageSection(section: HomepageSectionKey) {
   await requireAdmin();
   if (!isValidSection(section)) throw new Error("Section homepage tidak dikenal.");
 
-  await prisma.appSetting.deleteMany({ where: { key: `${HOMEPAGE_KEY_PREFIX}${section}` } });
+  const settingKey = `${HOMEPAGE_KEY_PREFIX}${section}`;
+  const previousRow = await prisma.appSetting.findUnique({ where: { key: settingKey } });
+
+  await prisma.appSetting.deleteMany({ where: { key: settingKey } });
+
+  await logAudit({
+    action: "DELETE",
+    entity: "HOMEPAGE",
+    entityId: section,
+    summary: `Mereset konten homepage section "${section}" ke default`,
+    before: previousRow?.value ? { raw: previousRow.value.slice(0, 1000) } : undefined,
+  });
 
   revalidatePath("/");
   revalidatePath("/admin/homepage");
